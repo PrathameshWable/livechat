@@ -1,0 +1,698 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum UserStatus {
+  ONLINE
+  IDLE
+  DND
+  INVISIBLE
+  OFFLINE
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum OAuthProvider {
+  GOOGLE
+  GITHUB
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MODERATOR
+  MEMBER
+}
+
+enum ChannelType {
+  TEXT
+  ANNOUNCEMENT
+  VOICE
+}
+
+enum DmRequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+enum MentionType {
+  USER
+  CHANNEL
+  HERE
+  EVERYONE
+}
+
+// ─── User ────────────────────────────────────────────────────────────────────
+
+model User {
+  id              String     @id @default(cuid())
+  email           String     @unique
+  username        String     @unique
+  displayName     String?
+  passwordHash    String?
+  avatarUrl       String?
+  bio             String?    @db.Text
+  status          UserStatus @default(OFFLINE)
+  role            UserRole   @default(USER)
+  isVerified      Boolean    @default(false)
+  isBanned        Boolean    @default(false)
+  twoFactorEnabled  Boolean  @default(false)
+  twoFactorSecret   String?
+
+  // Do Not Disturb schedule (local "HH:MM" strings; null = disabled)
+  dndStart   String?
+  dndEnd     String?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  lastSeenAt  DateTime?
+
+  sessions              Session[]
+  oauthAccounts         OAuthAccount[]
+  emailVerificationTokens EmailVerificationToken[]
+  passwordResetTokens   PasswordResetToken[]
+
+  ownedWorkspaces      Workspace[]       @relation("OwnedWorkspaces")
+  workspaceMemberships WorkspaceMember[]
+  createdInvites       WorkspaceInvite[]
+  authoredMessages     Message[]         @relation("AuthoredMessages")
+  authoredDMs          DirectMessage[]   @relation("AuthoredDMs")
+  dmParticipants       DmParticipant[]
+  sentDmRequests       DmRequest[]       @relation("SentDmRequests")
+  receivedDmRequests   DmRequest[]       @relation("ReceivedDmRequests")
+  blocking             UserBlock[]       @relation("BlockedBy")
+  blockedBy            UserBlock[]       @relation("Blocking")
+  mentions             MessageMention[]  @relation("Mentions")
+  unreadStates         UnreadState[]
+  reactions            MessageReaction[]
+  pinnedMessages       Message[]         @relation("PinnedMessages")
+  attachments          Attachment[]
+
+  // Phase 5
+  notifications        Notification[]    @relation("NotificationRecipient")
+  notificationPrefs    NotificationPreference[]
+  pushSubscriptions    PushSubscription[]
+  savedSearches        SavedSearch[]
+  customRoleAssignments WorkspaceMemberRole[]
+  reportsMade          Report[]          @relation("ReportsMade")
+  reportsResolved      Report[]          @relation("ReportsResolved")
+  auditLogsActed       AuditLog[]        @relation("AuditActor")
+  moderationActionsReceived ModerationAction[] @relation("ModerationTarget")
+  moderationActionsIssued   ModerationAction[] @relation("ModerationIssuer")
+
+  @@map("users")
+}
+
+// ─── Session ─────────────────────────────────────────────────────────────────
+
+model Session {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userAgent   String?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime @default(now())
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+// ─── OAuth ───────────────────────────────────────────────────────────────────
+
+model OAuthAccount {
+  id           String        @id @default(cuid())
+  userId       String
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider     OAuthProvider
+  providerId   String
+  accessToken  String?
+  refreshToken String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@unique([provider, providerId])
+  @@index([userId])
+  @@map("oauth_accounts")
+}
+
+// ─── Email Verification ───────────────────────────────────────────────────────
+
+model EmailVerificationToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("email_verification_tokens")
+}
+
+// ─── Password Reset ───────────────────────────────────────────────────────────
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+// ─── Workspace ───────────────────────────────────────────────────────────────
+
+model Workspace {
+  id          String  @id @default(cuid())
+  name        String
+  slug        String  @unique
+  description String? @db.Text
+  iconUrl     String?
+  ownerId     String
+  owner       User    @relation("OwnedWorkspaces", fields: [ownerId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members    WorkspaceMember[]
+  categories ChannelCategory[]
+  channels   Channel[]
+  invites    WorkspaceInvite[]
+
+  // Phase 5
+  customRoles WorkspaceRole[]
+  wordFilters WordFilter[]
+  reports     Report[]
+  auditLogs   AuditLog[]
+  moderationActions ModerationAction[]
+
+  @@index([ownerId])
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String     @id @default(cuid())
+  workspaceId String
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role        MemberRole @default(MEMBER)
+  nickname    String?
+  joinedAt    DateTime   @default(now())
+
+  customRoles WorkspaceMemberRole[]
+
+  @@unique([workspaceId, userId])
+  @@index([workspaceId])
+  @@index([userId])
+  @@map("workspace_members")
+}
+
+model WorkspaceInvite {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdById String
+  createdBy   User      @relation(fields: [createdById], references: [id])
+  code        String    @unique
+  maxUses     Int?
+  useCount    Int       @default(0)
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId])
+  @@map("workspace_invites")
+}
+
+// ─── Channels ────────────────────────────────────────────────────────────────
+
+model ChannelCategory {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  position    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  channels Channel[]
+
+  @@index([workspaceId])
+  @@map("channel_categories")
+}
+
+model Channel {
+  id              String           @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  categoryId      String?
+  category        ChannelCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  name            String
+  topic           String?          @db.Text
+  type            ChannelType      @default(TEXT)
+  position        Int              @default(0)
+  isPrivate       Boolean          @default(false)
+  slowModeSeconds Int              @default(0)
+  // Voice channels: max simultaneous participants (0 = unlimited)
+  userLimit       Int              @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  messages     Message[]
+  unreadStates UnreadState[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+  @@index([categoryId])
+  @@map("channels")
+}
+
+// ─── Messages ────────────────────────────────────────────────────────────────
+
+model Message {
+  id        String    @id @default(cuid())
+  channelId String
+  channel   Channel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User      @relation("AuthoredMessages", fields: [authorId], references: [id])
+  content   String    @db.Text
+  isEdited  Boolean   @default(false)
+  isDeleted Boolean   @default(false)
+  deletedAt DateTime?
+  nonce     String?
+
+  // Threading: replies reference their root message (single-level threads)
+  parentId    String?
+  parent      Message?  @relation("ThreadReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies     Message[] @relation("ThreadReplies")
+  replyCount  Int       @default(0)
+  lastReplyAt DateTime?
+
+  // Pinning
+  pinnedAt   DateTime?
+  pinnedById String?
+  pinnedBy   User?     @relation("PinnedMessages", fields: [pinnedById], references: [id])
+
+  // Open Graph previews for links in content: [{ url, title, description, image, siteName }]
+  linkPreviews Json?
+
+  // Snapshot of the original when forwarded: { authorName, content, channelName, workspaceId, channelId, messageId, createdAt }
+  forwardOf Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  edits       MessageEdit[]
+  mentions    MessageMention[]
+  reactions   MessageReaction[]
+  attachments Attachment[]
+
+  @@index([channelId, createdAt])
+  @@index([channelId, pinnedAt])
+  @@index([parentId])
+  @@index([authorId])
+  @@map("messages")
+}
+
+model MessageReaction {
+  id        String   @id @default(cuid())
+  messageId String
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emoji     String
+  createdAt DateTime @default(now())
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
+  @@map("message_reactions")
+}
+
+model Attachment {
+  id          String   @id @default(cuid())
+  uploaderId  String
+  uploader    User     @relation(fields: [uploaderId], references: [id])
+  // Attached to a channel message or a DM (one of the two, null while upload is pending)
+  messageId   String?
+  message     Message? @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  dmMessageId String?
+  dmMessage   DirectMessage? @relation(fields: [dmMessageId], references: [id], onDelete: Cascade)
+
+  key         String  @unique // object key in S3/MinIO bucket
+  fileName    String
+  contentType String
+  size        Int
+  width       Int? // populated for images
+  height      Int?
+
+  createdAt DateTime @default(now())
+
+  @@index([messageId])
+  @@index([dmMessageId])
+  @@index([uploaderId])
+  @@map("attachments")
+}
+
+model MessageEdit {
+  id        String   @id @default(cuid())
+  messageId String
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  content   String   @db.Text
+  editedAt  DateTime @default(now())
+
+  @@index([messageId])
+  @@map("message_edits")
+}
+
+model MessageMention {
+  id        String      @id @default(cuid())
+  messageId String
+  message   Message     @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  type      MentionType
+  userId    String?
+  user      User?       @relation("Mentions", fields: [userId], references: [id])
+  channelId String?
+  isRead    Boolean     @default(false)
+  createdAt DateTime    @default(now())
+
+  @@index([messageId])
+  @@index([userId])
+  @@map("message_mentions")
+}
+
+model UnreadState {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channelId     String
+  channel       Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  lastReadAt    DateTime @default(now())
+  lastReadMsgId String?
+  mentionCount  Int      @default(0)
+
+  @@unique([userId, channelId])
+  @@index([userId])
+  @@map("unread_states")
+}
+
+// ─── Direct Messages ─────────────────────────────────────────────────────────
+
+model DirectMessageConversation {
+  id        String   @id @default(cuid())
+  isGroup   Boolean  @default(false)
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  participants DmParticipant[]
+  messages     DirectMessage[]
+
+  @@map("dm_conversations")
+}
+
+model DmParticipant {
+  id             String                    @id @default(cuid())
+  conversationId String
+  conversation   DirectMessageConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastReadAt     DateTime                  @default(now())
+  lastReadMsgId  String?
+  isHidden       Boolean                   @default(false)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+  @@map("dm_participants")
+}
+
+model DirectMessage {
+  id             String                    @id @default(cuid())
+  conversationId String
+  conversation   DirectMessageConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  authorId       String
+  author         User                      @relation("AuthoredDMs", fields: [authorId], references: [id])
+  content        String                    @db.Text
+  isEdited       Boolean                   @default(false)
+  isDeleted      Boolean                   @default(false)
+  deletedAt      DateTime?
+  nonce          String?
+  linkPreviews   Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  attachments Attachment[]
+
+  @@index([conversationId, createdAt])
+  @@index([authorId])
+  @@map("direct_messages")
+}
+
+model DmRequest {
+  id         String          @id @default(cuid())
+  fromUserId String
+  fromUser   User            @relation("SentDmRequests", fields: [fromUserId], references: [id])
+  toUserId   String
+  toUser     User            @relation("ReceivedDmRequests", fields: [toUserId], references: [id])
+  status     DmRequestStatus @default(PENDING)
+  createdAt  DateTime        @default(now())
+  resolvedAt DateTime?
+
+  @@unique([fromUserId, toUserId])
+  @@index([toUserId])
+  @@map("dm_requests")
+}
+
+model UserBlock {
+  id        String   @id @default(cuid())
+  blockerId String
+  blocker   User     @relation("BlockedBy", fields: [blockerId], references: [id])
+  blockedId String
+  blocked   User     @relation("Blocking", fields: [blockedId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([blockerId, blockedId])
+  @@index([blockerId])
+  @@map("user_blocks")
+}
+
+// ─── Phase 5: Notifications ──────────────────────────────────────────────────
+
+enum NotificationType {
+  MENTION
+  REPLY
+  DM
+  REACTION
+  WORKSPACE_INVITE
+  MODERATION
+  SYSTEM
+}
+
+model Notification {
+  id          String           @id @default(cuid())
+  userId      String
+  user        User             @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  type        NotificationType
+  title       String
+  body        String           @db.Text
+  // Deep-link target: { workspaceId?, channelId?, messageId?, conversationId? }
+  data        Json?
+  actorId     String?
+  isRead      Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+// Per-user, per-scope notification level. scopeType/scopeId null = global default.
+model NotificationPreference {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // 'workspace' | 'channel'; null = account-wide default
+  scopeType String?
+  scopeId   String?
+  // 'all' | 'mentions' | 'nothing'
+  level     String   @default("all")
+  muted     Boolean  @default(false)
+
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, scopeType, scopeId])
+  @@index([userId])
+  @@map("notification_preferences")
+}
+
+// Web push endpoint registrations for a user's browsers/devices.
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("push_subscriptions")
+}
+
+// ─── Phase 5: Search ─────────────────────────────────────────────────────────
+
+model SavedSearch {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  query     String
+  // Serialized filters: { workspaceId?, channelId?, authorId?, hasFile?, before?, after? }
+  filters   Json?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("saved_searches")
+}
+
+// ─── Phase 5: Moderation — custom roles & permissions ────────────────────────
+
+// Custom role with a bitmask of permissions. Additive on top of the base MemberRole.
+model WorkspaceRole {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  color       String?
+  // Bitmask stored as string to avoid JS 53-bit int limits (BigInt in app layer)
+  permissions String    @default("0")
+  position    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  members WorkspaceMemberRole[]
+
+  @@index([workspaceId])
+  @@map("workspace_roles")
+}
+
+model WorkspaceMemberRole {
+  id       String          @id @default(cuid())
+  memberId String
+  member   WorkspaceMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  roleId   String
+  role     WorkspaceRole   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  userId   String
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([memberId, roleId])
+  @@index([roleId])
+  @@map("workspace_member_roles")
+}
+
+// ─── Phase 5: Moderation — filters, reports, actions, audit ──────────────────
+
+enum WordFilterAction {
+  FLAG
+  BLOCK
+}
+
+model WordFilter {
+  id          String           @id @default(cuid())
+  workspaceId String
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  pattern     String
+  isRegex     Boolean          @default(false)
+  action      WordFilterAction @default(BLOCK)
+  createdAt   DateTime         @default(now())
+
+  @@index([workspaceId])
+  @@map("word_filters")
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+model Report {
+  id           String       @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  reporterId   String
+  reporter     User         @relation("ReportsMade", fields: [reporterId], references: [id])
+  // Reported message (channel message). Kept as id + snapshot so it survives deletion.
+  messageId    String?
+  reportedUserId String?
+  reason       String       @db.Text
+  contentSnapshot String?   @db.Text
+  status       ReportStatus @default(OPEN)
+  resolvedById String?
+  resolvedBy   User?        @relation("ReportsResolved", fields: [resolvedById], references: [id])
+  resolutionNote String?    @db.Text
+  createdAt    DateTime     @default(now())
+  resolvedAt   DateTime?
+
+  @@index([workspaceId, status])
+  @@map("reports")
+}
+
+enum ModerationActionType {
+  WARN
+  TIMEOUT
+  KICK
+  BAN
+  UNBAN
+}
+
+model ModerationAction {
+  id          String               @id @default(cuid())
+  workspaceId String
+  workspace   Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  targetId    String
+  target      User                 @relation("ModerationTarget", fields: [targetId], references: [id])
+  issuerId    String
+  issuer      User                 @relation("ModerationIssuer", fields: [issuerId], references: [id])
+  type        ModerationActionType
+  reason      String?              @db.Text
+  // For TIMEOUT: when it expires. Null for permanent/instant actions.
+  expiresAt   DateTime?
+  createdAt   DateTime             @default(now())
+
+  @@index([workspaceId, targetId])
+  @@map("moderation_actions")
+}
+
+model AuditLog {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  actorId     String
+  actor       User      @relation("AuditActor", fields: [actorId], references: [id])
+  action      String    // e.g. 'channel.create', 'member.kick', 'role.update'
+  targetType  String?   // 'channel' | 'member' | 'role' | 'message' | 'workspace'
+  targetId    String?
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@map("audit_logs")
+}
